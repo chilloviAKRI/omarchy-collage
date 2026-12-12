@@ -1,0 +1,12 @@
+[Unit]
+Description=Match wallpaper corners to Hyprland
+PartOf=omarchy-collage.timer graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python %h/.local/share/omarchy-collage/corners.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=omarchy-collage.timer

@@ -1,0 +1,100 @@
+#!/usr/bin/python
+from pathlib import Path
+import json,random,sys,subprocess as sp,os,fcntl,tomllib
+from PIL import Image
+home=Path.home()
+root=Path(__file__).resolve().parent
+sys.path.insert(0,str(root))
+import corners
+current=home/'.local/state/omarchy/current'
+state=root/'state'
+state.mkdir(exist_ok=True)
+lock=(state/'lock').open('w')
+fcntl.flock(lock,fcntl.LOCK_EX)
+def active():
+ return (current/'theme.name').read_text().strip()
+def theme_colors(t):
+ for p in [home/'.config/omarchy/themes',Path('/usr/share/omarchy/themes')]:
+  f=p/t/'colors.toml'
+  if f.exists():
+   colors=tomllib.loads(f.read_text())
+   return colors
+ raise ValueError(t)
+# Layout coordinates in a 1920 x 1080 reference frame.
+layouts=[
+ [(80,96,332,491),(426,96,380,323),(820,96,386,491),(1220,96,264,371),(1498,96,342,491),
+  (80,601,332,383),(426,433,380,551),(820,601,386,383),(1220,481,264,503),(1498,601,342,383)],
+ [(72,220,365,508),(392,91,363,420),(716,190,480,689),(1144,64,338,449),(1460,195,382,520),
+  (192,660,347,311),(500,530,277,397),(1107,597,352,392),(1425,667,307,238),(1294,402,276,218)],
+ [(200,273,240,319),(459,138,286,383),(764,226,366,486),(1149,167,238,367),(1406,285,278,265),
+  (282,611,158,196),(459,540,286,340),(764,731,366,188),(1149,553,238,272),(1406,569,207,225)]]
+crops=json.loads((root/'crops.json').read_text())
+def ratio(path):
+ if path.name in crops:
+  w,h,_,_=crops[path.name]
+  return w/h
+ with Image.open(path) as im:return im.width/im.height
+def render(t,files,style,target):
+ shape=corners.settings()
+ colors=theme_colors(t)
+ photo_tint=colors.get('accent',colors['background'])
+ backdrop=sp.check_output([root/'backdrop',t,colors.get('mode','dark'),colors['background']])
+ boxes=layouts[style]
+ files=sorted(files,key=ratio)
+ slots=sorted(range(10),key=lambda i:boxes[i][2]/boxes[i][3])
+ photos=dict(zip(slots,files))
+ cmd=['magick','-limit','thread','3','ppm:-']
+ for i,(x,y,w,h) in enumerate(boxes):
+  sz=f'{2*w}x{2*h}'
+  cmd+=['(',str(photos[i]),'-auto-orient']
+  if photos[i].name in crops:
+   cw,ch,left,top=crops[photos[i].name]
+   cmd+=['-gravity','NorthWest','-crop',f'{cw}x{ch}+{left}+{top}','+repage']
+  cmd+=['-resize',sz+'^','-gravity','center','-extent',sz,'+repage']
+  if t in ('vantablack','white'):
+   cmd+=['-colorspace','Gray','-level','8%,98%,0.84' if t=='vantablack' else '1%,96%,1.18','-colorspace','sRGB']
+  else:
+   cmd+=['-modulate','100,68,100','-fill',photo_tint,'-colorize','17%']
+  cmd+=corners.mask(2*w,2*h,*shape)
+  cmd+=[')','-gravity','NorthWest','-geometry',f'+{2*x}+{2*y}','-composite']
+ cmd+=['-strip','-depth','8','-define','png:compression-level=2',str(target)]
+ sp.run(cmd,input=backdrop,check=True)
+ return shape
+def rotate(sync=False):
+ t=active()
+ pool=root/'pools'/t
+ if not pool.is_dir():return
+ names=sorted(p.name for p in pool.glob('*.jpg'))
+ if len(names)!=50:raise RuntimeError(f'{t}: {len(names)} photos')
+ path=state/(t+'.json')
+ info=json.loads(path.read_text()) if path.exists() else {}
+ queue=info.get('queue',[])
+ if not queue or not set(queue)<=set(names):
+  last=info.get('last',[])
+  queue=random.sample(names,50)
+  while set(queue[:10])&set(last):random.shuffle(queue)
+ seq=info.get('seq',0)
+ batch=info['last'] if sync and seq else queue[:10]
+ out=home/'.config/omarchy/backgrounds'/t
+ out.mkdir(parents=True,exist_ok=True)
+ tmp=state/'next.png'
+ shown=(current/'background').resolve()
+ if sync and (not seq or shown.parent!=out or not shown.name.startswith('collage-')):return
+ target=out/('collage-1.png' if shown==out/'collage-0.png' else 'collage-0.png')
+ shape=render(t,[pool/n for n in batch],(seq if sync else seq+1)%3,tmp)
+ if t!=active():return
+ tmp.replace(target)
+ sp.run(['omarchy-theme-bg-set',str(target)],check=True,timeout=30)
+ (state/'corners.tmp').write_text(json.dumps(shape))
+ (state/'corners.tmp').replace(state/'corners.json')
+ if sync:return
+ path.with_suffix('.tmp').write_text(json.dumps(dict(queue=queue[10:],last=batch,seq=seq+1)))
+ path.with_suffix('.tmp').replace(path)
+ print(t,seq+1,target)
+if __name__=='__main__':
+ if len(sys.argv)==1:rotate()
+ elif sys.argv[1]=='--sync':rotate(True)
+ else:
+  t=sys.argv[1]
+  files=random.sample(list((root/'pools'/t).glob('*.jpg')),10)
+  render(t,files,int(sys.argv[2]),Path(sys.argv[3]))

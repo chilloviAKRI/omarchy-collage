@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Omarchy photo collage
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/omarchy-collage/rotate
+Nice=10

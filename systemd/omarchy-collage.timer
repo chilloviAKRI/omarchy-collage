@@ -1,0 +1,11 @@
+[Unit]
+Description=Rotate Omarchy photos every five minutes
+PartOf=graphical-session.target
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=5min
+AccuracySec=1s
+
+[Install]
+WantedBy=graphical-session.target

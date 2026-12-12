@@ -1,0 +1,4 @@
+#!/bin/bash
+if systemctl --user is-active --quiet omarchy-collage.timer; then
+  systemctl --user restart --no-block omarchy-collage.service
+fi
