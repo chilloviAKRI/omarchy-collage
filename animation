@@ -1,0 +1,18 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+theme=$(cat ~/.local/state/omarchy/current/theme.name)
+case "${2:-all}" in
+ all) dirs=(motion/*/) ;;
+ *) [[ "$2" =~ ^[a-z0-9-]+$ && -d "motion/$2" ]] || exit 1; dirs=("motion/$2/") ;;
+esac
+for dir in "${dirs[@]}"; do
+ case "${1:-}" in
+  on) touch "${dir}enabled" ;;
+  off) rm -f "${dir}enabled" ;;
+  *) echo "Usage: animation on|off [theme|all]"; exit 1 ;;
+ esac
+done
+if [[ ${2:-all} == all || $2 == "$theme" ]]; then
+ ./rotate --sync
+fi

@@ -5,7 +5,7 @@ from PIL import Image
 home=Path.home()
 root=Path(__file__).resolve().parent
 sys.path.insert(0,str(root))
-import corners
+import corners, fallback
 current=home/'.local/state/omarchy/current'
 state=root/'state'
 state.mkdir(exist_ok=True)
@@ -34,17 +34,18 @@ def ratio(path):
   w,h,_,_=crops[path.name]
   return w/h
  with Image.open(path) as im:return im.width/im.height
-def render(t,files,style,target):
+def render(t,files,style,target,skip=()):
  shape=corners.settings()
  colors=theme_colors(t)
  photo_tint=colors.get('accent',colors['background'])
  backdrop=sp.check_output([root/'backdrop',t,colors.get('mode','dark'),colors['background']])
  boxes=layouts[style]
  files=sorted(files,key=ratio)
- slots=sorted(range(10),key=lambda i:boxes[i][2]/boxes[i][3])
+ slots=sorted((i for i in range(10) if i not in skip),key=lambda i:boxes[i][2]/boxes[i][3])
  photos=dict(zip(slots,files))
  cmd=['magick','-limit','thread','3','ppm:-']
  for i,(x,y,w,h) in enumerate(boxes):
+  if i in skip:continue
   sz=f'{2*w}x{2*h}'
   cmd+=['(',str(photos[i]),'-auto-orient']
   if photos[i].name in crops:
@@ -60,6 +61,44 @@ def render(t,files,style,target):
  cmd+=['-strip','-depth','8','-define','png:compression-level=2',str(target)]
  sp.run(cmd,input=backdrop,check=True)
  return shape
+def apply_collage(theme,target):
+ # The shell's video transition creates an opaque bottom-layer cover over
+ # desktop widgets. OWE can switch videos on the existing background layer.
+ if target.suffix=='.mp4' and (current/'background').resolve().suffix=='.mp4':
+  guard=Path(os.environ.get('XDG_RUNTIME_DIR','/tmp'))/'omarchy-theme-set.lock'
+  with guard.open('a') as handle:
+   fcntl.flock(handle,fcntl.LOCK_EX)
+   if active()!=theme:return False
+   try:
+    sp.run(['owe','set',str(target)],check=True,timeout=10,stdout=sp.DEVNULL)
+    if (current/'background').resolve()==target:return True
+   except (OSError,sp.SubprocessError) as error:
+    print('Direct wallpaper switch failed:',error,file=sys.stderr)
+ if active()!=theme:return False
+ sp.run(['omarchy-theme-bg-set',str(target)],check=True,timeout=30)
+ return True
+
+def draw(names,queue,last,count):
+ # Carry a partial cycle into the next one without repeating either tile.
+ queue=list(queue)
+ if len(set(queue))!=len(queue) or not set(queue)<=set(names):queue=[]
+ if len(queue)<count:
+  blocked=set(last+queue)
+  available=[n for n in names if n not in blocked]
+  first=random.sample(available,count-len(queue))
+  rest=[n for n in names if n not in first]
+  random.shuffle(rest)
+  while set(rest[:count]) & set(queue):random.shuffle(rest)
+  queue+=first+rest
+ return queue[:count],queue[count:]
+
+def positions(style,pair):
+ vertical=[n=='fire.mp4' or n.endswith('-v.mp4') for n in pair]
+ if all(vertical):return [(0,4),(6,7),(1,3)][style]
+ if not any(vertical):return [(1,7),(5,9),(4,7)][style]
+ slots=[(4,1),(6,9),(1,4)][style]
+ return slots if vertical[0] else slots[::-1]
+
 def rotate(sync=False):
  t=active()
  pool=root/'pools'/t
@@ -68,29 +107,74 @@ def rotate(sync=False):
  if len(names)!=50:raise RuntimeError(f'{t}: {len(names)} photos')
  path=state/(t+'.json')
  info=json.loads(path.read_text()) if path.exists() else {}
- queue=info.get('queue',[])
- if not queue or not set(queue)<=set(names):
-  last=info.get('last',[])
-  queue=random.sample(names,50)
-  while set(queue[:10])&set(last):random.shuffle(queue)
  seq=info.get('seq',0)
- batch=info['last'] if sync and seq else queue[:10]
  out=home/'.config/omarchy/backgrounds'/t
  out.mkdir(parents=True,exist_ok=True)
  tmp=state/'next.png'
  shown=(current/'background').resolve()
  if sync and (not seq or shown.parent!=out or not shown.name.startswith('collage-')):return
- target=out/('collage-1.png' if shown==out/'collage-0.png' else 'collage-0.png')
- shape=render(t,[pool/n for n in batch],(seq if sync else seq+1)%3,tmp)
+ stem='collage-1' if shown.stem=='collage-0' else 'collage-0'
+ style=(seq if sync else seq+1)%3
+ clips=root/'motion'/t
+ videos=sorted(p.name for p in clips.glob('*.mp4'))
+ animated=len(videos)>=5 and (clips/'enabled').exists()
+ # Leave the last frame in place while the game has stopped OWE.
+ if animated:
+  if not fallback.online():
+   fallback.freeze()
+   return
+  if fallback.paused():
+   fallback.resume()
+   return
+ result=tmp
+ def photos(count):
+  last=info.get('last',[])
+  queue=info.get('queue',[])
+  if sync and len(last)>=count:
+   return last[:count],last[count:]+queue
+  return draw(names,queue,last,count)
+ if animated:
+  try:
+   import motion
+   previous=info.get('pair',[])
+   if sync and len(previous)==2 and set(previous)<=set(videos):
+    pair,remaining=previous,info.get('clips',[])
+   else:
+    pair,remaining=draw(videos,info.get('clips',[]) if previous else [],previous or [info.get('clip')],2)
+   batch,queue=photos(8)
+   indices=positions(style,pair)
+   shape=render(t,[pool/n for n in batch],style,tmp,skip=indices)
+   tiles=[(clips/n,layouts[style][i]) for n,i in zip(pair,indices)]
+   result=motion.compose(tmp,tiles,shape)
+  except (OSError,sp.SubprocessError) as error:
+   print('Motion unavailable:',error,file=sys.stderr)
+   animated=False
+ if not animated:
+  batch,queue=photos(10)
+  shape=render(t,[pool/n for n in batch],style,tmp)
  if t!=active():return
- tmp.replace(target)
- sp.run(['omarchy-theme-bg-set',str(target)],check=True,timeout=30)
+ target=out/(stem+result.suffix)
+ result.replace(target)
+ if animated:
+  try:
+   fallback.preview(target)
+  except (OSError,sp.SubprocessError) as error:
+   print('Preview unavailable:',error,file=sys.stderr)
+  if not fallback.online():
+   fallback.freeze()
+   return
+ if not apply_collage(t,target):return
  (state/'corners.tmp').write_text(json.dumps(shape))
  (state/'corners.tmp').replace(state/'corners.json')
- if sync:return
- path.with_suffix('.tmp').write_text(json.dumps(dict(queue=queue[10:],last=batch,seq=seq+1)))
+ if not animated:
+  fallback.marker.unlink(missing_ok=True)
+ if animated:
+  info.pop('clip',None)
+  info.update(pair=pair,clips=remaining)
+ info.update(queue=queue,last=batch,seq=seq if sync else seq+1)
+ path.with_suffix('.tmp').write_text(json.dumps(info))
  path.with_suffix('.tmp').replace(path)
- print(t,seq+1,target)
+ print(t,info['seq'],target,info.get('pair') if animated else 'still')
 if __name__=='__main__':
  if len(sys.argv)==1:rotate()
  elif sys.argv[1]=='--sync':rotate(True)

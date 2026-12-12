@@ -3,3 +3,5 @@ backdrop
 pools/
 state/
 *.part
+motion/
+*.mp4
