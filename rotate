@@ -54,6 +54,15 @@ def render(t,files,style,target,skip=()):
   cmd+=['-resize',sz+'^','-gravity','center','-extent',sz,'+repage']
   if t in ('vantablack','white'):
    cmd+=['-colorspace','Gray','-level','8%,98%,0.84' if t=='vantablack' else '1%,96%,1.18','-colorspace','sRGB']
+  elif t=='flexoki-light':
+   # Warm archive photos toward the theme's paper background.
+   rgb=[int(colors['background'][i:i+2],16)/255 for i in (1,3,5)]
+   rgb[1]=max(0,rgb[1]-0.040)
+   rgb[2]=max(0,rgb[2]-0.115)
+   scale=max(rgb)
+   cmd+=['-colorspace','Gray','-colorspace','sRGB']
+   for channel,value in zip(('R','G','B'),rgb):
+    cmd+=['-channel',channel,'-evaluate','Multiply',f'{value/scale:.3f}','+channel']
   else:
    cmd+=['-modulate','100,68,100','-fill',photo_tint,'-colorize','17%']
   cmd+=corners.mask(2*w,2*h,*shape)

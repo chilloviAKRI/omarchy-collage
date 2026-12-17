@@ -11,6 +11,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parent
 HOSTS = {"assets.mixkit.co", "cdn.coverr.co", "videos.pexels.com"}
+PINTEREST_HOST = "v1.pinimg.com"
 
 
 def encode(src, dest):
@@ -38,7 +39,9 @@ def fetch(row):
     theme, name, url, _, _ = row
     if any(Path(x).name != x or x in ("", ".", "..") for x in (theme, name)):
         raise ValueError("Invalid media path")
-    if urlsplit(url).hostname not in HOSTS or not url.startswith("https://"):
+    parts = urlsplit(url)
+    pinterest_hls = parts.hostname == PINTEREST_HOST and parts.path.endswith(".m3u8")
+    if (parts.hostname not in HOSTS and not pinterest_hls) or not url.startswith("https://"):
         raise ValueError("Unexpected source")
     dest = ROOT / "motion" / theme / name
     if dest.is_file():
@@ -46,16 +49,19 @@ def fetch(row):
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         with TemporaryDirectory(dir=dest.parent) as tmp:
-            src = Path(tmp) / "input.mp4"
-            with requests.get(url, stream=True, timeout=45) as response:
-                response.raise_for_status()
-                with src.open("wb") as out:
-                    for chunk in response.iter_content(256 * 1024):
-                        out.write(chunk)
-                        if out.tell() > 256 * 1024**2:
-                            raise ValueError("Video exceeds 256 MiB")
             loop = Path(tmp) / name
-            encode(src, loop)
+            if pinterest_hls:
+                encode(url, loop)
+            else:
+                src = Path(tmp) / "input.mp4"
+                with requests.get(url, stream=True, timeout=45) as response:
+                    response.raise_for_status()
+                    with src.open("wb") as out:
+                        for chunk in response.iter_content(256 * 1024):
+                            out.write(chunk)
+                            if out.tell() > 256 * 1024**2:
+                                raise ValueError("Video exceeds 256 MiB")
+                encode(src, loop)
             loop.replace(dest)
         return True
     except (OSError, ValueError, requests.RequestException, sp.SubprocessError) as exc:
@@ -66,6 +72,7 @@ def fetch(row):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("themes", nargs="*")
+    parser.add_argument("--refresh", action="store_true", help="Replace existing clips for selected themes")
     args = parser.parse_args()
     with (ROOT / "motion-sources.tsv").open() as manifest:
         rows = list(csv.reader(manifest, delimiter="\t"))
@@ -74,6 +81,12 @@ if __name__ == "__main__":
     if selected - known:
         parser.error(f"Unknown themes {selected - known}")
     rows = [row for row in rows if row[0] in selected]
+    if args.refresh:
+        for theme in selected:
+            folder = ROOT / "motion" / theme
+            for clip in folder.glob("*.mp4"):
+                clip.unlink()
+            (folder / "enabled").unlink(missing_ok=True)
     with ThreadPoolExecutor(2) as pool:
         done = sum(pool.map(fetch, rows))
     for theme in selected:

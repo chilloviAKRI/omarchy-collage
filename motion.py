@@ -6,6 +6,7 @@ def compose(base,tiles,shape):
     result=base.with_suffix('.mp4')
     theme=tiles[0][0].parent.name
     grade={
+        'flexoki-light':'hue=s=0,eq=contrast=0.95:brightness=0.02,colorchannelmixer=rr=1:rg=0:rb=0:gr=0:gg=0.950:gb=0:br=0:bg=0:bb=0.820',
         'vantablack':'hue=s=0,eq=contrast=1.10:brightness=-0.055',
         'white':'hue=s=0,eq=brightness=0.06',
         'hackerman':'hue=s=0,colorbalance=gm=0.19:gh=0.1:rm=-0.10:bm=-0.05',
